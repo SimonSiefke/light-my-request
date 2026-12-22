@@ -53,7 +53,21 @@ function makeRequest (dispatchFunc, server, req, res) {
     }
   })
 
-  return supportStream1(req, () => dispatchFunc.call(server, req, res))
+  const { removeAbortListener } = req._lightMyRequest
+  if (removeAbortListener) {
+    res.once('finish', removeAbortListener)
+    res.once('close', removeAbortListener)
+  }
+
+  return supportStream1(req, () => {
+    try {
+      return dispatchFunc.call(server, req, res)
+    } catch (err) {
+      // The response never finishes, so its events don't remove the listener
+      removeAbortListener?.()
+      throw err
+    }
+  })
 }
 
 function doInject (dispatchFunc, options, callback) {
