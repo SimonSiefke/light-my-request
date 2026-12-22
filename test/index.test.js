@@ -6,6 +6,7 @@ const qs = require('node:querystring')
 const fs = require('node:fs')
 const zlib = require('node:zlib')
 const http = require('node:http')
+const { getEventListeners } = require('node:events')
 const eos = require('end-of-stream')
 const express = require('express')
 const multer = require('multer')
@@ -2298,6 +2299,57 @@ test('Can abort a request using AbortController/AbortSignal', (t) => {
   wanted.name = 'AbortError'
   t.assert.rejects(promise, wanted)
 }, { skip: globalThis.AbortController == null })
+
+test('Rejects when the signal is already aborted', async (t) => {
+  const dispatch = function () {}
+
+  await t.assert.rejects(inject(dispatch, { method: 'GET', url: '/', signal: AbortSignal.abort() }), { name: 'AbortError' })
+})
+
+test('Removes its abort listener when the response has finished', async (t) => {
+  const dispatch = function (_req, res) {
+    res.end('hello')
+  }
+  const { signal } = new AbortController()
+
+  await inject(dispatch, { method: 'GET', url: '/', signal })
+
+  t.assert.strictEqual(getEventListeners(signal, 'abort').length, 0)
+})
+
+test('Removes its abort listener when the response is destroyed', async (t) => {
+  const dispatch = function (_req, res) {
+    res.destroy()
+  }
+  const { signal } = new AbortController()
+
+  await t.assert.rejects(inject(dispatch, { method: 'GET', url: '/', signal }), { code: 'LIGHT_ECONNRESET' })
+
+  t.assert.strictEqual(getEventListeners(signal, 'abort').length, 0)
+})
+
+test('Removes its abort listener when the dispatch function throws', async (t) => {
+  const dispatch = function () {
+    throw new Error('dispatch')
+  }
+  const { signal } = new AbortController()
+
+  await t.assert.rejects(inject(dispatch, { method: 'GET', url: '/', signal }), { message: 'dispatch' })
+
+  t.assert.strictEqual(getEventListeners(signal, 'abort').length, 0)
+})
+
+test('Can abort while a streamed response is still being read', async (t) => {
+  const dispatch = function (_req, res) {
+    res.write('hello')
+  }
+  const controller = new AbortController()
+
+  const res = await inject(dispatch, { method: 'GET', url: '/', payloadAsStream: true, signal: controller.signal })
+  controller.abort()
+
+  await t.assert.rejects(res.stream().toArray(), { name: 'AbortError' })
+})
 
 test('should pass req to ServerResponse', (t, done) => {
   if (parseInt(process.versions.node.split('.', 1)[0], 10) < 16) {
